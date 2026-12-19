@@ -98,6 +98,43 @@ var on_vita = "vita" in OS.get_name().to_lower()   # or OS.has_feature("vita") w
 - For audio streaming, Godot 3 has no network stream player: read the stream with `HTTPClient`, cut it at MP3
   frame boundaries and feed `AudioStreamMP3` chunks to two players (see FlickLine's `scripts/Radio.gd`).
 
+## Microphone and keyboard
+
+The patches in `patches/` are applied to the godot-vita source by the build workflow.
+
+- **Microphone** (`0001-vita-microphone-input.patch`): adds audio capture to the Vita audio driver using the
+  Vita's voice input port (16 kHz mono, resampled to the project's mix rate).
+- **Keyboard** (`0002-vita-keyboard-all-languages.patch`): the Vita IME keyboard opens for any `LineEdit` / `TextEdit`
+  that gets focus, now with all 20 IME languages enabled, up to 16 characters per commit, and every committed
+  character delivered instead of only the first.
+
+Project setup:
+1. *Project Settings → Audio → Enable Audio Input* must be on (`audio/enable_audio_input=true`).
+2. Add a bus named `Record` with an `AudioEffectRecord`, plus an `AudioStreamPlayer` with an `AudioStreamMicrophone`
+   stream, bus `Record`, and call `play()`.
+
+```gdscript
+var record_effect
+
+func _ready():
+    var idx = AudioServer.get_bus_index("Record")
+    record_effect = AudioServer.get_bus_effect(idx, 0)
+    $Mic.play()
+
+func start_talking():
+    record_effect.set_recording_active(true)
+
+func stop_talking():
+    record_effect.set_recording_active(false)
+    var recording = record_effect.get_recording()
+    return recording
+```
+
+Open the keyboard from code with `OS.show_virtual_keyboard()` and close it with `OS.hide_virtual_keyboard()`.
+
+> These two features are compiled from source but **not yet verified on real hardware**. A new `vita_release.zip` is
+> only produced after running the *Build Vita template* workflow and committing the result.
+
 ## Rebuilding the template yourself
 
 `.github/workflows/build-template.yml` builds `vita_release.zip` from source on GitHub Actions

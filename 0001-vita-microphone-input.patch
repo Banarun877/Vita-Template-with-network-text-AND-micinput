@@ -1,0 +1,176 @@
+diff --git a/platform/vita/audio_driver_vita.cpp b/platform/vita/audio_driver_vita.cpp
+index 7d2903ade0..a8d670f2c1 100644
+--- a/platform/vita/audio_driver_vita.cpp
++++ b/platform/vita/audio_driver_vita.cpp
+@@ -133,7 +133,88 @@ void AudioDriverVita::unlock() {
+ 	mutex.unlock();
+ }
+ 
++void AudioDriverVita::capture_thread_func(void *p_udata) {
++	AudioDriverVita *ad = (AudioDriverVita *)p_udata;
++	int16_t buf[256];
++
++	while (!ad->capture_exit) {
++		int ret = sceAudioInInput(ad->capture_port, buf);
++		if (ret < 0) {
++			OS::get_singleton()->delay_usec(5000);
++			continue;
++		}
++
++		ad->lock();
++		for (int i = 0; i < 256; i++) {
++			float cur = (float)buf[i];
++			while (ad->capture_phase < 1.0f) {
++				float v = ad->capture_prev + (cur - ad->capture_prev) * ad->capture_phase;
++				int32_t s = ((int32_t)v) << 16;
++				ad->input_buffer_write(s);
++				ad->input_buffer_write(s);
++				ad->capture_phase += ad->capture_step;
++			}
++			ad->capture_phase -= 1.0f;
++			ad->capture_prev = cur;
++		}
++		ad->unlock();
++	}
++}
++
++Error AudioDriverVita::capture_start() {
++	if (capture_active) {
++		return OK;
++	}
++
++	capture_port = sceAudioInOpenPort(SCE_AUDIO_IN_PORT_TYPE_VOICE, 256, 16000, SCE_AUDIO_IN_PARAM_FORMAT_S16_MONO);
++	if (capture_port < 0) {
++		capture_port = -1;
++		return FAILED;
++	}
++
++	lock();
++	input_buffer_init(buffer_size);
++	unlock();
++
++	capture_phase = 0.0f;
++	capture_prev = 0.0f;
++	capture_step = 16000.0f / (float)mix_rate;
++	capture_exit = false;
++	capture_active = true;
++	capture_thread.start(AudioDriverVita::capture_thread_func, this);
++
++	return OK;
++}
++
++Error AudioDriverVita::capture_stop() {
++	if (!capture_active) {
++		return OK;
++	}
++
++	capture_exit = true;
++	capture_thread.wait_to_finish();
++	sceAudioInReleasePort(capture_port);
++	capture_port = -1;
++	capture_active = false;
++
++	return OK;
++}
++
++Array AudioDriverVita::capture_get_device_list() {
++	Array list;
++	list.push_back("Default");
++	return list;
++}
++
++String AudioDriverVita::capture_get_device() {
++	return "Default";
++}
++
++void AudioDriverVita::capture_set_device(const String &p_name) {
++}
++
+ void AudioDriverVita::finish() {
++	capture_stop();
+ 	exit_thread = true;
+ 	thread.wait_to_finish();
+ 
+@@ -144,6 +225,12 @@ void AudioDriverVita::finish() {
+ AudioDriverVita::AudioDriverVita() :
+ 		device_name("Default"),
+ 		new_device("Default") {
++	capture_port = -1;
++	capture_active = false;
++	capture_exit = false;
++	capture_phase = 0.0f;
++	capture_prev = 0.0f;
++	capture_step = 1.0f;
+ }
+ 
+ AudioDriverVita::~AudioDriverVita() {
+diff --git a/platform/vita/audio_driver_vita.h b/platform/vita/audio_driver_vita.h
+index 878604d280..3317002493 100644
+--- a/platform/vita/audio_driver_vita.h
++++ b/platform/vita/audio_driver_vita.h
+@@ -33,6 +33,7 @@
+ 
+ #include "servers/audio_server.h"
+ 
++#include <psp2/audioin.h>
+ #include <psp2/audioout.h>
+ 
+ #include "core/os/mutex.h"
+@@ -40,8 +41,16 @@
+ 
+ class AudioDriverVita : public AudioDriver {
+ 	Thread thread;
++	Thread capture_thread;
+ 	Mutex mutex;
+ 
++	int capture_port;
++	bool capture_active;
++	bool capture_exit;
++	float capture_phase;
++	float capture_prev;
++	float capture_step;
++
+ 	unsigned int buffer_size;
+ 	Vector<int32_t> samples_in;
+ 	Vector<int16_t> samples_out;
+@@ -53,6 +62,7 @@ class AudioDriverVita : public AudioDriver {
+ 	void finish_device();
+ 
+ 	static void thread_func(void *p_udata);
++	static void capture_thread_func(void *p_udata);
+ 
+ 	unsigned int mix_rate;
+ 	SpeakerMode speaker_mode;
+@@ -78,6 +88,12 @@ public:
+ 	virtual void unlock();
+ 	virtual void finish();
+ 
++	virtual Error capture_start();
++	virtual Error capture_stop();
++	virtual Array capture_get_device_list();
++	virtual String capture_get_device();
++	virtual void capture_set_device(const String &p_name);
++
+ 	AudioDriverVita();
+ 	~AudioDriverVita();
+ };
+diff --git a/platform/vita/detect.py b/platform/vita/detect.py
+index 423cc5723e..1f2f6acf2b 100644
+--- a/platform/vita/detect.py
++++ b/platform/vita/detect.py
+@@ -181,6 +181,7 @@ def configure(env):
+                 "SceTouch_stub",
+                 "SceIme_stub",
+                 "SceAudio_stub",
++                "SceAudioIn_stub",
+                 "ScePower_stub",
+                 "jpeg",
+                 "png",
+@@ -212,6 +213,7 @@ def configure(env):
+                 "SceTouch_stub",
+                 "SceIme_stub",
+                 "SceAudio_stub",
++                "SceAudioIn_stub",
+                 "ScePower_stub",
+                 "jpeg",
+                 "png",
