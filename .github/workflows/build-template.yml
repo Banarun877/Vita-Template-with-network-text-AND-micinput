@@ -30,6 +30,137 @@ jobs:
           ref: ${{ env.GODOT_VITA_REF }}
           path: godot-vita
 
+      - name: Add microphone and keyboard support
+        working-directory: godot-vita
+        run: |
+          python3 - <<'PY'
+          import os
+          base = "platform/vita/"
+
+          def edit(path, pairs):
+              s = open(path).read()
+              for old, new in pairs:
+                  assert s.count(old) == 1, (path, old[:50])
+                  s = s.replace(old, new)
+              open(path, "w").write(s)
+
+          edit(base + "audio_driver_vita.h", [
+              ("#include <psp2/audioout.h>\n", "#include <psp2/audioin.h>\n#include <psp2/audioout.h>\n"),
+              ("\tThread thread;\n\tMutex mutex;\n",
+               "\tThread thread;\n\tThread capture_thread;\n\tMutex mutex;\n\n\tint capture_port;\n\tbool capture_active;\n\tbool capture_exit;\n\tfloat capture_phase;\n\tfloat capture_prev;\n\tfloat capture_step;\n"),
+              ("\tstatic void thread_func(void *p_udata);\n",
+               "\tstatic void thread_func(void *p_udata);\n\tstatic void capture_thread_func(void *p_udata);\n"),
+              ("\tvirtual void finish();\n\n\tAudioDriverVita();",
+               "\tvirtual void finish();\n\n\tvirtual Error capture_start();\n\tvirtual Error capture_stop();\n\tvirtual Array capture_get_device_list();\n\tvirtual String capture_get_device();\n\tvirtual void capture_set_device(const String &p_name);\n\n\tAudioDriverVita();"),
+          ])
+
+          cap = """void AudioDriverVita::capture_thread_func(void *p_udata) {
+          \tAudioDriverVita *ad = (AudioDriverVita *)p_udata;
+          \tint16_t buf[256];
+
+          \twhile (!ad->capture_exit) {
+          \t\tint ret = sceAudioInInput(ad->capture_port, buf);
+          \t\tif (ret < 0) {
+          \t\t\tOS::get_singleton()->delay_usec(5000);
+          \t\t\tcontinue;
+          \t\t}
+
+          \t\tad->lock();
+          \t\tfor (int i = 0; i < 256; i++) {
+          \t\t\tfloat cur = (float)buf[i];
+          \t\t\twhile (ad->capture_phase < 1.0f) {
+          \t\t\t\tfloat v = ad->capture_prev + (cur - ad->capture_prev) * ad->capture_phase;
+          \t\t\t\tint32_t s = ((int32_t)v) << 16;
+          \t\t\t\tad->input_buffer_write(s);
+          \t\t\t\tad->input_buffer_write(s);
+          \t\t\t\tad->capture_phase += ad->capture_step;
+          \t\t\t}
+          \t\t\tad->capture_phase -= 1.0f;
+          \t\t\tad->capture_prev = cur;
+          \t\t}
+          \t\tad->unlock();
+          \t}
+          }
+
+          Error AudioDriverVita::capture_start() {
+          \tif (capture_active) {
+          \t\treturn OK;
+          \t}
+
+          \tcapture_port = sceAudioInOpenPort(SCE_AUDIO_IN_PORT_TYPE_VOICE, 256, 16000, SCE_AUDIO_IN_PARAM_FORMAT_S16_MONO);
+          \tif (capture_port < 0) {
+          \t\tcapture_port = -1;
+          \t\treturn FAILED;
+          \t}
+
+          \tlock();
+          \tinput_buffer_init(buffer_size);
+          \tunlock();
+
+          \tcapture_phase = 0.0f;
+          \tcapture_prev = 0.0f;
+          \tcapture_step = 16000.0f / (float)mix_rate;
+          \tcapture_exit = false;
+          \tcapture_active = true;
+          \tcapture_thread.start(AudioDriverVita::capture_thread_func, this);
+
+          \treturn OK;
+          }
+
+          Error AudioDriverVita::capture_stop() {
+          \tif (!capture_active) {
+          \t\treturn OK;
+          \t}
+
+          \tcapture_exit = true;
+          \tcapture_thread.wait_to_finish();
+          \tsceAudioInReleasePort(capture_port);
+          \tcapture_port = -1;
+          \tcapture_active = false;
+
+          \treturn OK;
+          }
+
+          Array AudioDriverVita::capture_get_device_list() {
+          \tArray list;
+          \tlist.push_back("Default");
+          \treturn list;
+          }
+
+          String AudioDriverVita::capture_get_device() {
+          \treturn "Default";
+          }
+
+          void AudioDriverVita::capture_set_device(const String &p_name) {
+          }
+
+          void AudioDriverVita::finish() {
+          \tcapture_stop();
+          \texit_thread = true;"""
+
+          edit(base + "audio_driver_vita.cpp", [
+              ("void AudioDriverVita::finish() {\n\texit_thread = true;", cap),
+              ("\t\tnew_device(\"Default\") {\n}",
+               "\t\tnew_device(\"Default\") {\n\tcapture_port = -1;\n\tcapture_active = false;\n\tcapture_exit = false;\n\tcapture_phase = 0.0f;\n\tcapture_prev = 0.0f;\n\tcapture_step = 1.0f;\n}"),
+          ])
+
+          s = open(base + "detect.py").read()
+          assert s.count('"SceAudio_stub",') == 2
+          s = s.replace('"SceAudio_stub",', '"SceAudio_stub",\n                "SceAudioIn_stub",')
+          open(base + "detect.py", "w").write(s)
+
+          langs = ["DANISH","GERMAN","ENGLISH","SPANISH","FRENCH","ITALIAN","DUTCH","NORWEGIAN","POLISH","PORTUGUESE","RUSSIAN","FINNISH","SWEDISH","JAPANESE","KOREAN","SIMPLIFIED_CHINESE","TRADITIONAL_CHINESE","PORTUGUESE_BR","ENGLISH_GB","TURKISH"]
+          expr = " |\n\t\t\t\t".join("SCE_IME_LANGUAGE_" + l for l in langs)
+
+          edit(base + "os_vita.cpp", [
+              ("\t\t\t\tOS_Vita::get_singleton()->key(character[0], true);\n\t\t\t\tOS_Vita::get_singleton()->key(character[0], false);\n",
+               "\t\t\t\tfor (int i = 0; i < character.length(); i++) {\n\t\t\t\t\tOS_Vita::get_singleton()->key(character[i], true);\n\t\t\t\t\tOS_Vita::get_singleton()->key(character[i], false);\n\t\t\t\t}\n"),
+              ("param.supportedLanguages = SCE_IME_LANGUAGE_ENGLISH;", "param.supportedLanguages =\n\t\t\t\t" + expr + ";"),
+              ("param.maxTextLength = 4;", "param.maxTextLength = 16;"),
+          ])
+          PY
+          git diff --stat
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
@@ -68,6 +199,7 @@ jobs:
         run: |
           unzip -p bin/vita_release.zip eboot.bin > /tmp/eboot.bin
           strings /tmp/eboot.bin | grep -c -i "sceNetSocket\|sceNetConnect" || true
+          strings /tmp/eboot.bin | grep -c -i "sceAudioInOpenPort\|sceAudioInInput" || true
 
       - name: Publish as release "vita-template"
         uses: softprops/action-gh-release@v2
