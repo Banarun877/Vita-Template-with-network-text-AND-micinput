@@ -1,0 +1,210 @@
+diff --git a/drivers/gles2/shader_gles2.cpp b/drivers/gles2/shader_gles2.cpp
+index c3a5375..5944cd8 100644
+--- a/drivers/gles2/shader_gles2.cpp
++++ b/drivers/gles2/shader_gles2.cpp
+@@ -37,6 +37,127 @@
+ #include "rasterizer_gles2.h"
+ #include "rasterizer_storage_gles2.h"
+ 
++#ifdef VITA_ENABLED
++#include "core/crypto/crypto_core.h"
++#include "core/os/dir_access.h"
++#include "core/os/file_access.h"
++#include <EGL/egl.h>
++#include <string.h>
++
++// Disk cache of linked programs (GL_OES_get_program_binary).
++// File: magic, binary format, length, MD5 of the binary, binary.
++
++#define SHADER_CACHE_DIR "user://shader_cache"
++#define SHADER_CACHE_MAGIC 0x31435356 // "VSC1"
++#define SHADER_CACHE_MAX_SIZE (2 * 1024 * 1024)
++#define SHADER_CACHE_BINARY_LENGTH 0x8741 // GL_PROGRAM_BINARY_LENGTH_OES
++
++typedef void (*GetProgramBinaryFunc)(GLuint, GLsizei, GLsizei *, GLenum *, void *);
++typedef void (*ProgramBinaryFunc)(GLuint, GLenum, const void *, GLint);
++
++static GetProgramBinaryFunc get_program_binary = nullptr;
++static ProgramBinaryFunc program_binary = nullptr;
++
++static bool shader_cache_available() {
++	static int state = -1;
++	if (state < 0) {
++		const char *ext = (const char *)glGetString(GL_EXTENSIONS);
++		if (ext && strstr(ext, "GL_OES_get_program_binary")) {
++			get_program_binary = (GetProgramBinaryFunc)eglGetProcAddress("glGetProgramBinaryOES");
++			program_binary = (ProgramBinaryFunc)eglGetProcAddress("glProgramBinaryOES");
++		}
++		state = (get_program_binary && program_binary) ? 1 : 0;
++		if (state) {
++			DirAccess *da = DirAccess::create(DirAccess::ACCESS_USERDATA);
++			if (da) {
++				da->make_dir_recursive(SHADER_CACHE_DIR);
++				memdelete(da);
++			}
++		}
++		print_line(state ? "Shader cache: enabled." : "Shader cache: not supported by driver.");
++	}
++	return state == 1;
++}
++
++static void shader_cache_hash(CryptoCore::MD5Context &p_ctx, const char *p_str) {
++	// Includes the terminator, so adjacent strings can't run together.
++	const char *str = p_str ? p_str : "";
++	p_ctx.update((const uint8_t *)str, strlen(str) + 1);
++}
++
++static bool shader_cache_load(GLuint p_program, const String &p_path) {
++	FileAccess *f = FileAccess::open(p_path, FileAccess::READ);
++	if (!f) {
++		return false;
++	}
++
++	bool loaded = false;
++	uint32_t magic = f->get_32();
++	uint32_t format = f->get_32();
++	uint32_t length = f->get_32();
++	uint8_t expected[16];
++	f->get_buffer(expected, 16);
++
++	if (magic == SHADER_CACHE_MAGIC && length > 0 && length <= SHADER_CACHE_MAX_SIZE && f->get_len() == uint64_t(28) + length) {
++		Vector<uint8_t> data;
++		data.resize(length);
++		f->get_buffer(data.ptrw(), length);
++
++		uint8_t actual[16];
++		CryptoCore::MD5Context ctx;
++		ctx.start();
++		ctx.update(data.ptr(), length);
++		ctx.finish(actual);
++
++		if (memcmp(actual, expected, 16) == 0) {
++			program_binary(p_program, format, data.ptr(), length);
++			GLint status = GL_FALSE;
++			glGetProgramiv(p_program, GL_LINK_STATUS, &status);
++			loaded = status == GL_TRUE;
++		}
++	}
++
++	memdelete(f);
++	while (glGetError() != GL_NO_ERROR) {
++	}
++	return loaded; // On failure the caller compiles from source and overwrites the file.
++}
++
++static void shader_cache_save(GLuint p_program, const String &p_path) {
++	GLint length = 0;
++	glGetProgramiv(p_program, SHADER_CACHE_BINARY_LENGTH, &length);
++	if (length <= 0 || length > SHADER_CACHE_MAX_SIZE) {
++		return;
++	}
++
++	Vector<uint8_t> data;
++	data.resize(length);
++	GLsizei written = 0;
++	GLenum format = 0;
++	get_program_binary(p_program, length, &written, &format, data.ptrw());
++	if (glGetError() != GL_NO_ERROR || written <= 0 || written > length) {
++		return;
++	}
++
++	uint8_t digest[16];
++	CryptoCore::MD5Context ctx;
++	ctx.start();
++	ctx.update(data.ptr(), written);
++	ctx.finish(digest);
++
++	FileAccess *f = FileAccess::open(p_path, FileAccess::WRITE);
++	if (!f) {
++		return;
++	}
++	f->store_32(SHADER_CACHE_MAGIC);
++	f->store_32(format);
++	f->store_32(written);
++	f->store_buffer(digest, 16);
++	f->store_buffer(data.ptr(), written);
++	memdelete(f); // A partial file fails the size or MD5 check on load.
++}
++#endif // VITA_ENABLED
++
+ // #define DEBUG_OPENGL
+ 
+ // #include "shaders/copy.glsl.gen.h"
+@@ -229,6 +350,53 @@ ShaderGLES2::Version *ShaderGLES2::get_current_version() {
+ 		}
+ 	}
+ 
++	bool cached = false;
++
++#ifdef VITA_ENABLED
++	String cache_path;
++	if (shader_cache_available()) {
++		// The key covers everything that affects the linked program.
++		CryptoCore::MD5Context ctx;
++		ctx.start();
++		shader_cache_hash(ctx, (const char *)glGetString(GL_RENDERER));
++		shader_cache_hash(ctx, (const char *)glGetString(GL_VERSION));
++		for (int i = 0; i < strings.size(); i++) {
++			shader_cache_hash(ctx, strings[i]);
++		}
++		shader_cache_hash(ctx, vertex_code0.get_data());
++		shader_cache_hash(ctx, vertex_code1.get_data());
++		shader_cache_hash(ctx, vertex_code2.get_data());
++		shader_cache_hash(ctx, fragment_code0.get_data());
++		shader_cache_hash(ctx, fragment_code1.get_data());
++		shader_cache_hash(ctx, fragment_code2.get_data());
++		shader_cache_hash(ctx, fragment_code3.get_data());
++		if (cc) {
++			shader_cache_hash(ctx, cc->vertex_globals.utf8().get_data());
++			shader_cache_hash(ctx, cc->vertex.utf8().get_data());
++			shader_cache_hash(ctx, cc->fragment_globals.utf8().get_data());
++			shader_cache_hash(ctx, cc->light.utf8().get_data());
++			shader_cache_hash(ctx, cc->fragment.utf8().get_data());
++		}
++		for (int i = 0; i < attribute_pair_count; i++) {
++			shader_cache_hash(ctx, attribute_pairs[i].name);
++			shader_cache_hash(ctx, itos(attribute_pairs[i].index).ascii().get_data());
++		}
++		uint8_t key[16];
++		ctx.finish(key);
++		cache_path = String(SHADER_CACHE_DIR) + "/" + String::hex_encode_buffer(key, 16) + ".bin";
++
++		cached = shader_cache_load(v.id, cache_path);
++		if (cached) {
++			v.vert_id = 0; // glDeleteShader(0) is ignored.
++			v.frag_id = 0;
++		}
++	}
++#endif
++
++	GLint status;
++
++	if (!cached) { // Compile and link from source (not re-indented, to keep the patch small).
++
+ 	// vertex shader
+ 
+ 	int string_base_size = strings.size();
+@@ -259,8 +427,6 @@ ShaderGLES2::Version *ShaderGLES2::get_current_version() {
+ 	glShaderSource(v.vert_id, strings.size(), &strings[0], nullptr);
+ 	glCompileShader(v.vert_id);
+ 
+-	GLint status;
+-
+ 	glGetShaderiv(v.vert_id, GL_COMPILE_STATUS, &status);
+ 	if (status == GL_FALSE) {
+ 		GLsizei iloglen;
+@@ -422,6 +588,14 @@ ShaderGLES2::Version *ShaderGLES2::get_current_version() {
+ 		ERR_FAIL_V(nullptr);
+ 	}
+ 
++#ifdef VITA_ENABLED
++	if (!cache_path.empty()) {
++		shader_cache_save(v.id, cache_path);
++	}
++#endif
++
++	} // if (!cached)
++
+ 	// get uniform locations
+ 
+ 	glUseProgram(v.id);
