@@ -190,7 +190,6 @@ jobs:
           run tar -xjf /tmp/sdk.tar.bz2 -C $VITASDK --strip-components=1
           export PATH=$VITASDK/bin:$PATH
           run ./install-all.sh
-          run vdpm vita-rss-libdl
           cd ../vita-packages-extra/pvr_psp2
           run vita-makepkg
           run tar -xJf pvr_psp2-*.pkg.tar.xz -C $VITASDK --exclude='.[A-Z]*'
