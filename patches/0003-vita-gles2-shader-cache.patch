@@ -1,8 +1,8 @@
 diff --git a/drivers/gles2/shader_gles2.cpp b/drivers/gles2/shader_gles2.cpp
-index c3a5375..5944cd8 100644
+index c3a5375..cb01f56 100644
 --- a/drivers/gles2/shader_gles2.cpp
 +++ b/drivers/gles2/shader_gles2.cpp
-@@ -37,6 +37,127 @@
+@@ -37,6 +37,128 @@
  #include "rasterizer_gles2.h"
  #include "rasterizer_storage_gles2.h"
  
@@ -10,6 +10,7 @@ index c3a5375..5944cd8 100644
 +#include "core/crypto/crypto_core.h"
 +#include "core/os/dir_access.h"
 +#include "core/os/file_access.h"
++#include <psp2/types.h> // Must come before egl.h, which uses SceUID.
 +#include <EGL/egl.h>
 +#include <string.h>
 +
@@ -130,7 +131,7 @@ index c3a5375..5944cd8 100644
  // #define DEBUG_OPENGL
  
  // #include "shaders/copy.glsl.gen.h"
-@@ -229,6 +350,53 @@ ShaderGLES2::Version *ShaderGLES2::get_current_version() {
+@@ -229,6 +351,53 @@ ShaderGLES2::Version *ShaderGLES2::get_current_version() {
  		}
  	}
  
@@ -184,7 +185,7 @@ index c3a5375..5944cd8 100644
  	// vertex shader
  
  	int string_base_size = strings.size();
-@@ -259,8 +427,6 @@ ShaderGLES2::Version *ShaderGLES2::get_current_version() {
+@@ -259,8 +428,6 @@ ShaderGLES2::Version *ShaderGLES2::get_current_version() {
  	glShaderSource(v.vert_id, strings.size(), &strings[0], nullptr);
  	glCompileShader(v.vert_id);
  
@@ -193,7 +194,7 @@ index c3a5375..5944cd8 100644
  	glGetShaderiv(v.vert_id, GL_COMPILE_STATUS, &status);
  	if (status == GL_FALSE) {
  		GLsizei iloglen;
-@@ -422,6 +588,14 @@ ShaderGLES2::Version *ShaderGLES2::get_current_version() {
+@@ -422,6 +589,14 @@ ShaderGLES2::Version *ShaderGLES2::get_current_version() {
  		ERR_FAIL_V(nullptr);
  	}
  
