@@ -183,13 +183,17 @@ jobs:
           (cd vdpm && git checkout e423be4)
           run git clone https://github.com/isage/vita-packages-extra
           cd vdpm
-          run ./bootstrap-vitasdk.sh
+          # vdpm's bootstrap script relies on a file VitaSDK deleted, so fetch a fixed SDK directly.
+          run curl -fsSL --retry 3 -o /tmp/sdk.tar.bz2 https://github.com/vitasdk/autobuilds/releases/download/sdk-snapshot-20261220.1024.1/vitasdk-x86_64-linux-gnu-2026-12-20_22-00-28.tar.bz2
+          echo "6852ccd08c3c95291370670f1d723f455283be5c8109ac16e57b31c0619f87fa  /tmp/sdk.tar.bz2" | sha256sum -c || exit 1
+          mkdir -p $VITASDK
+          run tar -xjf /tmp/sdk.tar.bz2 -C $VITASDK --strip-components=1
           export PATH=$VITASDK/bin:$PATH
           run ./install-all.sh
           run vdpm vita-rss-libdl
           cd ../vita-packages-extra/pvr_psp2
           run vita-makepkg
-          run vdpm *-arm.tar.xz
+          run tar -xJf pvr_psp2-*.pkg.tar.xz -C $VITASDK --exclude='.[A-Z]*'
 
       - name: Compile template
         working-directory: godot-vita
