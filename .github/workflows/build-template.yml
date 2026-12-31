@@ -161,6 +161,10 @@ jobs:
           PY
           git diff --stat
 
+      - name: Add shader cache
+        working-directory: godot-vita
+        run: git apply ../patches/0003-vita-gles2-shader-cache.patch
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
